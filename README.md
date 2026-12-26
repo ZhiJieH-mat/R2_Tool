@@ -79,6 +79,14 @@ python tests/test_r2core.py
 
 ---
 
+## 参考文献 / References
+
+以下文献为理解 PVDF 及其共聚物的极化、压电响应与电致伸缩提供背景。软件中的 $R_2$ 扫描采用上文的欧姆漏电假设。引用具体的扣除公式、拟合窗口或判据时，请分别核对其推导和适用条件。
+
+1. Huang, Y., Rui, G., et al. (2021). [Enhanced piezoelectricity from highly polarizable oriented amorphous fractions in biaxially oriented poly(vinylidene fluoride) with pure β crystals](https://doi.org/10.1038/s41467-020-20662-7). *Nature Communications*, **12**, 675.
+2. Liu, Y., et al. (2018). [Ferroelectric polymers exhibiting behaviour reminiscent of a morphotropic phase boundary](https://doi.org/10.1038/s41586-018-0550-z). *Nature*, **562**, 96–100.
+3. Katsouras, I., et al. (2016). [The negative piezoelectric effect of the ferroelectric polymer poly(vinylidene fluoride)](https://doi.org/10.1038/nmat4423). *Nature Materials*, **15**, 78–84.
+
 ## 作者与许可协议 / Author & License
 
 - **作者 / Author**: HSIAO ([@ZhiJieH-mat](https://github.com/ZhiJieH-mat)) · ORCID: [0009-0009-6017-0128](https://orcid.org/0009-0009-6017-0128)
