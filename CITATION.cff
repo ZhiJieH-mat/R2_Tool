@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+title: "R2 Tool: Ferroelectric AC Conduction Correction and Electrostriction Analysis"
+message: "If you use this software in your research, please cite it using the metadata from this file."
+type: software
+authors:
+  - family-names: "HSIAO"
+    orcid: "https://orcid.org/0009-0009-6017-0128"
+repository-code: "https://github.com/ZhiJieH-mat/R2_Tool"
+license: GPL-3.0
+version: "1.0.0"
+date-released: "2026-12-26"
+keywords:
+  - ferroelectrics
+  - PVDF
+  - P-E hysteresis loop
+  - leakage current correction
+  - electrostriction
+  - materials science

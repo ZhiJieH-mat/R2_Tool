@@ -1,0 +1,33 @@
+# Python virtual environments & bytecode
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Personal experimental data, exports & logs
+data/
+exports/
+*.bak
+*.log
+*.tmp
+
+# Build / packaging artifacts
+build/
+dist/
+*.spec
+
+# Large manuals / binary documents (publish via GitHub Releases instead)
+*.docx
+*.pdf
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Windows portable builds and runtime data
+*.exe
+R2_Tool_files/
