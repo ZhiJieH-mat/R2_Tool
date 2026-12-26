@@ -87,6 +87,12 @@ python tests/test_r2core.py
 2. Liu, Y., et al. (2018). [Ferroelectric polymers exhibiting behaviour reminiscent of a morphotropic phase boundary](https://doi.org/10.1038/s41586-018-0550-z). *Nature*, **562**, 96–100.
 3. Katsouras, I., et al. (2016). [The negative piezoelectric effect of the ferroelectric polymer poly(vinylidene fluoride)](https://doi.org/10.1038/nmat4423). *Nature Materials*, **15**, 78–84.
 
+## 作者说明与反馈 / About & Feedback
+
+我是 2025 级研究生，预计于 2028 年毕业。我在 GPT 和 Gemini 的帮助下完成了这个项目。
+
+如果你对项目有任何建议，欢迎发邮件至 [2512671668@qq.com](mailto:2512671668@qq.com)。在我毕业前，只要相关 AI 服务的订阅仍然有效，我就会根据大家的建议持续改进这个项目。
+
 ## 作者与许可协议 / Author & License
 
 - **作者 / Author**: HSIAO ([@ZhiJieH-mat](https://github.com/ZhiJieH-mat)) · ORCID: [0009-0009-6017-0128](https://orcid.org/0009-0009-6017-0128)
