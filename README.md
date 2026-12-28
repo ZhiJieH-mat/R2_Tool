@@ -19,6 +19,22 @@ A desktop PySide6 application for ferroelectric / electroactive polymer film ana
 
 ---
 
+## v1.1.0 · TFZ 导入与 Q₃₃ 分析
+
+[下载 Windows x64 免安装版](https://github.com/ZhiJieH-mat/R2_Tool/releases/download/v1.1.0/R2_Tool.exe) · [发布说明与 SHA256 校验值](https://github.com/ZhiJieH-mat/R2_Tool/releases/tag/v1.1.0)
+
+拖入 aixPlorer 的 `.tfz` 文件或点击「导入 DAT / TFZ」。目前支持 AIX-TFA Piezo 模块的 **13 列 PZM 单回线**。其他结构请先用仪器软件导出 DAT。程序按表读取时间、电压、电流、极化和位移，并保留仪器状态。若可见记录少于导入数量，点击「显示全部记录」检查零幅值、状态和通道筛选。显示隐藏记录不会修正仪器异常。
+
+原 Q 拟合弹窗已并入「Q₃₃ 电致伸缩分析」。
+
+| 页面 | 用途 |
+| --- | --- |
+| 单样品拟合 | 查看高场支路、全回线和扣除前后结果 |
+| 模型对比与验证 | 比较 Liu、Katsouras 模型与实验结果，通过「显示验证判据」独立设置阈值 |
+| 多样品联合回归 | 勾选参与记录，查看共享系数、置信区间和分圈残差。已勾选但被筛选隐藏的记录仍参与计算 |
+
+**English** — Import 13-column aixPlorer PZM single-loop TFZ files. Use DAT for other layouts. The integrated Q₃₃ workspace provides single-sample fitting, model validation with independent thresholds, and multi-sample regression.
+
 ## 核心功能 / Key Features
 
 - **多格式数据拖放导入 (`r2core.py`, `r2gui.py`)**

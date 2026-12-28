@@ -178,6 +178,86 @@ def _irange(s: str) -> float:
     return float(m.group(1)) * {"": 1, "m": 1e-3, "μ": 1e-6, "u": 1e-6, "n": 1e-9, "p": 1e-12}[m.group(2)]
 
 
+
+def parse_tfz(path) -> list[Record]:
+    """Read aixPlorer AIX-TFA PZM single-loop tables with named, unit-checked channels."""
+    import struct
+    path = Path(path)
+    raw = path.read_bytes()
+    magic = b"AIX-TFA\0"
+    pos = 0
+
+    def take(n):
+        nonlocal pos
+        if n < 0 or pos + n > len(raw):
+            raise ValueError(f"TFZ 文件截断，位置 {pos}")
+        start = pos
+        pos += n
+        return raw[start:pos]
+
+    def expect(tag):
+        if take(len(tag)) != tag:
+            raise ValueError(f"不支持的 TFZ 结构或文件损坏，位置 {pos-len(tag)}")
+
+    def number():
+        return struct.unpack("<I", take(4))[0]
+
+    def string(tag):
+        expect(tag)
+        value = take(number())
+        if not value.endswith(b"\0"):
+            raise ValueError("TFZ 文本字段损坏")
+        return value[:-1].decode("gb18030", errors="replace")
+
+    expect(magic)
+    if number() != 1:
+        raise ValueError("仅支持 aixPlorer AIX-TFA 测量文件")
+    lines, count = number(), number()
+    if string(b"T") != "Piezo" or not 0 < count <= 10000:
+        raise ValueError("仅支持 Piezo 测量表")
+    for _ in range(lines):
+        string(b"L")
+    out = []
+    for idx in range(count):
+        expect(b"D" + magic)
+        fields, rows, cols, kind = number(), number(), number(), number()
+        if kind != 2 or cols != 13 or rows < 3:
+            raise ValueError(f"第 {idx+1} 表不是支持的 13 列 PZM 格式")
+        h = {}
+        for _ in range(fields):
+            key, _, val = string(b"C").partition(": ")
+            h[key] = val.strip()
+        if h.get("(#)Module") != "PZM" or h.get("SingleLoop") != "YES":
+            raise ValueError(f"第 {idx+1} 表不是 PZM 单回线，请导出 DAT")
+        expect(b"A")
+        arr = np.frombuffer(take(rows*cols*8), dtype="<f8").reshape(rows,cols)
+        for _ in range(rows):
+            expect(b"R")
+            take(number())
+        names = [string(b"N") for _ in range(cols)]
+        units = [string(b"U") for _ in range(cols)]
+        expect(b"B")
+        take(16*cols)  # per-column trailer
+        required = {"Time":"s","V+":"V","V-":"V","P1":"uC/cm2","D1":"nm","I1":"A"}
+        if len(set(names)) != cols or not required.items() <= dict(zip(names,units)).items():
+            raise ValueError("TFZ 列名或单位不匹配")
+        a = dict(zip(names,arr.T))
+        if not all(np.isfinite(a[k]).all() for k in required) or np.any(np.diff(a["Time"]) <= 0):
+            raise ValueError(f"第 {idx+1} 表存在无效波形或非递增时间")
+        dims = [float(h[k]) for k in ("Thickness [nm]","Area [mm2]","Hysteresis Frequency [Hz]","Hysteresis Amplitude [V]")]
+        if not np.isfinite(dims).all() or min(dims[:3]) <= 0:
+            raise ValueError("TFZ 厚度、面积或频率无效")
+        out.append(Record(name=h["SampleName"], thickness_um=dims[0]/1000,
+            area_mm2=dims[1], freq_hz=dims[2], amp_v=dims[3], t=a["Time"],
+            v=a["V+"], p=a["P1"], d=a["D1"], i=a["I1"],
+            status=int(h["Measurement Status"]), timestamp=h.get("Timestamp",""),
+            source=str(path), i_range=_irange(h.get("Current Range","")),
+            note=f"TFZ 单圈(V+) #{idx+1} "+h.get("Error","")))
+    if pos != len(raw):
+        raise ValueError("TFZ 存在未识别的尾部数据")
+    return out
+
+
 def parse_dat(path) -> list[Record]:
     """解析 aixPlorer 导出的 .dat，返回所有含 Time/V+/P1 列的表。"""
     path = Path(path)

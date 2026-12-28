@@ -7,8 +7,8 @@ authors:
     orcid: "https://orcid.org/0009-0009-6017-0128"
 repository-code: "https://github.com/ZhiJieH-mat/R2_Tool"
 license: GPL-3.0
-version: "1.0.0"
-date-released: "2026-12-26"
+version: "1.1.0"
+date-released: "2026-12-28"
 keywords:
   - ferroelectrics
   - PVDF

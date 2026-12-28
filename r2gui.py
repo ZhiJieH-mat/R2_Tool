@@ -3,8 +3,8 @@
 外页：回线 + 假设 R2 扣除 + Pr/Ec/Q/∫EdP 对比表 + 诊断
 内页：多记录管理、手动录入、处理后逐点数据、全部汇总
 R2 敏感性：当前记录各指标随 R2 变化曲线
-Q 拟合窗口：高P²四支路可逆拟合 / |E|区间离峰斜率，联合回归（P0、置信区间、条件数）
-拖入 .dat 文件即可导入。
+Q 拟合页：高P²四支路可逆拟合 / |E|区间离峰斜率，联合回归（P0、置信区间、条件数）
+拖入 .dat / .tfz 文件即可导入。
 """
 import os
 import sys
@@ -245,6 +245,10 @@ def style_axes(ax):
 
 @dataclasses.dataclass
 class ValConfig:
+    min_branch_pts: int = 8
+    min_r2: float = 0.95
+    max_dq: float = 0.15
+    max_gap: float = 0.10
     view: str = "both"          # both / liu / kat
     liu_pol: str = "pos"        # pos / neg
     liu_centered: bool = False  # False=原始D, True=峰值居中D (Liu图示高亮)
@@ -352,13 +356,13 @@ class ManualDialog(QDialog):
                         t=t, v=v, p=p, d=d, source="manual")
 
 
-# ====================================================================== Q 拟合窗口
-class QFitDialog(QDialog):
+# ====================================================================== Q 拟合页
+class QFitPage(QWidget):
     def __init__(self, main):
         super().__init__(main)
         self.main = main
-        self.setWindowTitle("Q 拟合")
-        self.resize(1340, 880)
+
+
         self._loading = False
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -413,7 +417,8 @@ class QFitDialog(QDialog):
         ctrl_lay.addLayout(r2)
         outer.addWidget(ctrl_card)
 
-        for w in (self.method, self.drift, self.frac, self.scn):
+        self.scn.currentIndexChanged.connect(lambda _: self.refresh())
+        for w in (self.method, self.drift, self.frac):
             w.currentIndexChanged.connect(self._params)
         for w in (self.plo, self.phi, self.emin, self.emax, self.cb_r2, self.cb_dq, self.cb_gap):
             w.valueChanged.connect(self._params)
@@ -466,11 +471,20 @@ class QFitDialog(QDialog):
         vsplit.addWidget(self.txt)
         vsplit.setStretchFactor(0, 5)
         vsplit.setStretchFactor(1, 4)
-        hsplit.addWidget(vsplit)
-        hsplit.setStretchFactor(0, 1)
-        hsplit.setStretchFactor(1, 3)
-        hsplit.setSizes([310, 990])
-        outer.addWidget(hsplit, 1)
+        outer.addWidget(vsplit, 1)
+        self.joint_page = hsplit
+        report, layout = make_card()
+        self.joint_scn = QComboBox()
+        self.joint_scn.addItems(["扣除后（当前 R₂）", "原始"])
+        self.joint_scn.currentIndexChanged.connect(lambda _: self.refresh())
+        layout.addWidget(self.joint_scn)
+        self.joint_text = QPlainTextEdit()
+        self.joint_text.setReadOnly(True)
+        self.joint_text.setStyleSheet(self.txt.styleSheet())
+        layout.addWidget(self.joint_text, 1)
+        hsplit.addWidget(report)
+        hsplit.setSizes([350, 950])
+        hsplit.setStretchFactor(1, 1)
 
     def sync_from_main(self):
         self._loading = True
@@ -541,11 +555,12 @@ class QFitDialog(QDialog):
                          f"支路间距 {fmt(r['gap_nm'], 3)} nm ({fmt(r['rel_gap'] * 100, 3)}%)  P²单调 {'是' if r['mono'] else '否'}")
 
     def refresh(self):
-        if not self.isVisible():
+        if self.main.tabs.currentIndex() != 3:
             return
         m = self.main
         o = m.opt
         self._loading = True
+        scroll = self.lst.verticalScrollBar().value()
         self.lst.clear()
         for i in m.visible_idx():
             r = m.recs[i]
@@ -553,6 +568,9 @@ class QFitDialog(QDialog):
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if r.joint else Qt.CheckState.Unchecked)
             it.setData(Qt.ItemDataRole.UserRole, i)
+            if r.status:
+                it.setText(it.text() + f"  ⚠ 状态 {r.status}")
+                it.setToolTip(r.note)
             self.lst.addItem(it)
         all_j, vis_j, hid_j = m.joint_info()
         if not all_j:
@@ -570,6 +588,11 @@ class QFitDialog(QDialog):
             self.lbl_joint_stat.setStyleSheet(
                 "background:#e6f4ea; color:#1e6f3d; border:1px solid #a7d7b8; border-radius:4px; padding:4px 7px; font-weight:600;")
             self.lbl_joint_stat.setToolTip("")
+        self.lst.verticalScrollBar().setValue(scroll)
+        if m.qtabs.currentIndex() == 2:
+            self._loading = False
+            self.refresh_joint(m, o, all_j, hid_j)
+            return
         self.emin.setEnabled(o.method == "window")
         self.emax.setEnabled(o.method == "window")
         self.minpts.setEnabled(o.method == "window")
@@ -581,6 +604,7 @@ class QFitDialog(QDialog):
         cur = m.current()
         self.fig.clear()
         if cur is None:
+            self.txt.clear()
             self.canvas.draw_idle()
             return
         i, rec = cur
@@ -691,10 +715,15 @@ class QFitDialog(QDialog):
             self._p2_text(res, L)
         else:
             L.append(f"|E| {o.emin:g}–{o.emax:g} MV/m 离峰支路，点数>{o.minpts}；未检验入/离峰重合。")
+        self.txt.setPlainText("\n".join(L))
+
+    def refresh_joint(self, m, o, all_j, hid_j):
+        sr2 = m.r2 if self.joint_scn.currentIndex() == 0 else np.inf
         jr = m.joint_cached(sr2)
-        L.append("")
+        L = [f"极化基准：{C.MODES[o.mode]}    R₂ = {C.r2_label(sr2)}"]
+
         hid_note = f"，含 {len(hid_j)} 条已隐藏" if hid_j else ""
-        L.append(f"—— 联合回归（实际参与 {len(all_j)} 条{hid_note}，{'扣除后' if self.scn.currentIndex() == 0 else '原始'}）——")
+        L.append(f"—— 联合回归（实际参与 {len(all_j)} 条{hid_note}，{'扣除后' if self.joint_scn.currentIndex() == 0 else '原始'}）——")
         if all_j:
             hid_set = set(hid_j)
             part_tags = [f"#{idx + 1:02d} {m.recs[idx].name}{'[已隐藏]' if idx in hid_set else ''}" for idx in all_j]
@@ -728,7 +757,7 @@ class QFitDialog(QDialog):
                 for nm, q, rms in zip(jr.names, jr.loop_q, jr.loop_rms):
                     L.append(f"  {nm:<18}{fmt(q):>14}{fmt(rms, 4):>18}")
         L.append("\nQ 单位 m⁴/C²；各列为表观值，不同方法不直接比较。")
-        self.txt.setPlainText("\n".join(L))
+        self.joint_text.setPlainText("\n".join(L))
 
 
 # ====================================================================== Liu 窗口扫描弹窗
@@ -798,15 +827,19 @@ class MainWindow(QMainWindow):
         self._records_load_error = ""
         self.load_settings()
         self.load_records()
+        self.show_filtered = QPushButton("显示全部记录")
+        self.show_filtered.setToolTip("取消零幅值、状态和通道筛选")
+        self.show_filtered.clicked.connect(self._show_all_records)
+        self.statusBar().addPermanentWidget(self.show_filtered)
         self._build()
-        self.qdlg = QFitDialog(self)
+
         self.rebuild_all()
         if self._records_load_failed:
             self.statusBar().showMessage("警告：records.json 读取失败，已锁定自动保存以保护原文件。")
             self._recovery_prompted = False
         else:
             self._recovery_prompted = True
-            self.statusBar().showMessage("把 .dat 文件拖进窗口即可导入。")
+            self.statusBar().showMessage("把 .dat / .tfz 文件拖进窗口即可导入。")
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -828,6 +861,8 @@ class MainWindow(QMainWindow):
             self._hide_bad = o.get("hide_bad", False)
             vnames = {f.name for f in dataclasses.fields(ValConfig)}
             raw_val = {k: v for k, v in o.get("val", {}).items() if k in vnames}
+            for field in ("min_branch_pts", "min_r2", "max_dq", "max_gap"):
+                raw_val.setdefault(field, getattr(self.opt, field))
             if raw_val:
                 self.val = ValConfig(**raw_val)
         except Exception:
@@ -1112,13 +1147,11 @@ class MainWindow(QMainWindow):
         self.tbl_res.setMaximumHeight(92)
         pl.addWidget(self.tbl_res)
         hb = QHBoxLayout()
-        b = QPushButton("Q 拟合窗口…")
+        b = QPushButton("Q₃₃ 电致伸缩分析 →")
         b.setProperty("accent", "primary")
-        b.clicked.connect(self.open_q)
+        b.clicked.connect(lambda: self.tabs.setCurrentIndex(3))
         hb.addWidget(b)
-        bv = QPushButton("Q₃₃ 与模型验证 →")
-        bv.clicked.connect(lambda: self.tabs.setCurrentIndex(3))
-        hb.addWidget(bv)
+
         hint_lbl = QLabel("灰蓝=原始；橙=扣除 ∫Vdt/(A·R₂) 后。Q 单位 m⁴/C²。R₂ 为情景值，不能用回线对称或 R² 最高反推真实阻值。")
         hint_lbl.setStyleSheet("color:#64748b;")
         hb.addWidget(hint_lbl)
@@ -1131,7 +1164,7 @@ class MainWindow(QMainWindow):
         pg = QWidget()
         gl = QVBoxLayout(pg)
         hb = QHBoxLayout()
-        for text, fn, acc in (("导入 .dat…", self.import_dialog, "primary"), ("手动新增…", self.add_manual, ""),
+        for text, fn, acc in (("导入 DAT / TFZ…", self.import_dialog, "primary"), ("手动新增…", self.add_manual, ""),
                               ("删除选中", self.delete_selected, "danger"), ("清空全部", self.clear_all, "danger")):
             bt = QPushButton(text)
             if acc:
@@ -1198,7 +1231,14 @@ class MainWindow(QMainWindow):
         sl.addWidget(sens_tip)
         self.tabs.addTab(page, "R₂ 敏感性曲线")
         # ---- Q33 与模型验证
+        self.qtabs = QTabWidget()
+        self.tabs.addTab(self.qtabs, "Q₃₃ 电致伸缩分析")
+        self.qfit = QFitPage(self)
+        self.qfit.sync_from_main()
+        self.qtabs.addTab(self.qfit, "单样品拟合")
         self._build_validation_tab()
+        self.qtabs.addTab(self.qfit.joint_page, "多样品联合回归")
+        self.qtabs.currentChanged.connect(self._tab_changed)
         self.tabs.currentChanged.connect(self._tab_changed)
 
     # ---------------------------------------------------------- 过滤与选择
@@ -1225,7 +1265,12 @@ class MainWindow(QMainWindow):
         self.cmb_rec.clear()
         for i in self.visible_idx():
             r = self.recs[i]
-            self.cmb_rec.addItem(f"{i + 1:02d}  {r.name} ({r.e_amp:.0f} MV/m)", i)
+            label = f"{i + 1:02d}  {r.name} ({r.e_amp:.0f} MV/m)"
+            if Path(r.source or "").suffix.lower() == ".tfz":
+                label = f"{i + 1:02d}  {r.freq_hz:g} Hz · {r.e_amp:g} MV/m · {r.timestamp[-8:]}  {r.name}"
+            self.cmb_rec.addItem(label, i)
+            self.cmb_rec.setItemData(self.cmb_rec.count()-1, f"{label}  状态 {r.status}  {r.note}", Qt.ItemDataRole.ToolTipRole)
+        self.show_filtered.setVisible(self.cmb_rec.count() < len(self.recs))
         pos = self.cmb_rec.findData(keep)
         self.cmb_rec.setCurrentIndex(pos if pos >= 0 else (0 if self.cmb_rec.count() else -1))
         self._busy = False
@@ -1234,17 +1279,29 @@ class MainWindow(QMainWindow):
         if not self._busy:
             self.refresh_all()
 
+    def _show_all_records(self):
+        widgets = (self.chk_zero, self.chk_bad, self.cmb_ch)
+        for widget in widgets:
+            widget.blockSignals(True)
+        self.chk_zero.setChecked(False)
+        self.chk_bad.setChecked(False)
+        self.cmb_ch.setCurrentIndex(0)
+        for widget in widgets:
+            widget.blockSignals(False)
+        self._filter_changed()
+        self.statusBar().showMessage(f"已显示全部 {len(self.recs)} 条记录（含零幅值及状态非零记录）。")
+
     def _filter_changed(self):
         self.save_settings()
         self.rebuild_all()
 
     def _p0_top_changed(self, val: float):
         self.lbl_p0_mc.setText(f"({val * 10:g} mC/m²)")
-        if hasattr(self, "qdlg"):
-            self.qdlg.pm.blockSignals(True)
-            self.qdlg.pm.setValue(val)
-            self.qdlg.pm.blockSignals(False)
-            self.qdlg.lbl_pm_mc.setText(f"= {val * 10:g} mC/m²")
+        if hasattr(self, "qfit"):
+            self.qfit.pm.blockSignals(True)
+            self.qfit.pm.setValue(val)
+            self.qfit.pm.blockSignals(False)
+            self.qfit.lbl_pm_mc.setText(f"= {val * 10:g} mC/m²")
         self.set_opt(p0=val)
 
     def _apply_r2(self, text):
@@ -1290,24 +1347,28 @@ class MainWindow(QMainWindow):
         self.refresh_summary()
         self.refresh_sens()
         self.refresh_validation()
-        if self.qdlg.isVisible():
-            self.qdlg.refresh()
+        if self.tabs.currentIndex() == 3 and self.qtabs.currentIndex() != 1:
+            self.qfit.refresh()
+
 
     def _tab_changed(self, _):
         self._update_top_hint()
         self.refresh_sens()
         self.refresh_validation()
+        if self.tabs.currentIndex() == 3 and self.qtabs.currentIndex() != 1:
+            self.qfit.sync_from_main()
+            self.qfit.refresh()
 
     def _update_top_hint(self):
         if not hasattr(self, "lbl_top_hint"):
             return
-        if self.tabs.currentIndex() == 3:
+        if self.tabs.currentIndex() == 3 and self.qtabs.currentIndex() == 1:
             if self.val.use_ref:
                 self.lbl_top_hint.setText("验证页已启用对照基准 (R₂=∞ · 原始位移)，独立于顶栏 R₂ 与低场 P₀")
                 self.lbl_top_hint.setStyleSheet(
                     "background:#e8f3f8; color:#1d4658; border:1px solid #b5d3e0; border-radius:4px; padding:3px 8px; font-weight:600;")
             else:
-                self.lbl_top_hint.setText("验证页当前跟随顶栏 R₂ 与 Q 窗口位移漂移（独立于低场 P₀）")
+                self.lbl_top_hint.setText("验证页当前跟随顶栏 R₂ 与 单样品拟合页位移漂移（独立于低场 P₀）")
                 self.lbl_top_hint.setStyleSheet(
                     "background:#fff7ed; color:#9a3412; border:1px solid #fdba74; border-radius:4px; padding:3px 8px; font-weight:600;")
             self.lbl_top_hint.setVisible(True)
@@ -1320,7 +1381,7 @@ class MainWindow(QMainWindow):
         self.tbl_res.clearContents()
         self.diag.setText("")
         if cur is None:
-            self.info.setText("无记录。请拖入 .dat 文件或在“内页”导入/手动新增。")
+            self.info.setText("无记录。请拖入 .dat / .tfz 文件或在“内页”导入/手动新增。")
             self.canvas.draw_idle()
             return
         i, rec = cur
@@ -1545,7 +1606,7 @@ class MainWindow(QMainWindow):
 
         self.chk_val_ref = QCheckBox("对照基准(R₂=∞, 原始位移)")
         self.chk_val_ref.setChecked(self.val.use_ref)
-        self.chk_val_ref.setToolTip("勾选：以 R₂=∞、原始位移作验证基准（不改主界面保存设置）；取消勾选：跟随主界面 R₂ 与 Q 窗口漂移设置")
+        self.chk_val_ref.setToolTip("勾选：以 R₂=∞、原始位移作验证基准（不改主界面保存设置）；取消勾选：跟随主界面 R₂ 与 单样品拟合页漂移设置")
         r1.addWidget(self.chk_val_ref)
 
         btn_scan = QPushButton("窗口扫描(50–90%)…")
@@ -1585,7 +1646,27 @@ class MainWindow(QMainWindow):
         tip_kat.setStyleSheet("color:#64748b;")
         r1b.addWidget(tip_kat)
         r1b.addStretch(1)
+        toggle = QCheckBox("显示验证判据")
+        r1b.addWidget(toggle)
         ctrl_lay.addLayout(r1b)
+        criteria = QWidget()
+        line = QHBoxLayout(criteria)
+        line.setContentsMargins(0,0,0,0)
+        self.val_pts = QSpinBox()
+        self.val_pts.setRange(2,200)
+        self.val_pts.setValue(self.val.min_branch_pts)
+        self.val_rmin = dspin(0,1,self.val.min_r2,3,0.01)
+        self.val_delta = dspin(0,1000,100*self.val.max_dq,1,1," %")
+        self.val_gap = dspin(0,1000,100*self.val.max_gap,1,1," %")
+        for text, box in (("每支路点数 ≥",self.val_pts),("R² >",self.val_rmin),
+                          ("斜率差 <",self.val_delta),("支路间距 <",self.val_gap)):
+            line.addWidget(QLabel(text))
+            line.addWidget(box)
+            box.valueChanged.connect(self._val_changed)
+        line.addStretch()
+        ctrl_lay.addWidget(criteria)
+        criteria.hide()
+        toggle.toggled.connect(criteria.setVisible)
         self._sync_val_win_enabled()
 
         # Row 3: 手填验证输入（独立于低场 P0，不自动回填）
@@ -1674,7 +1755,7 @@ class MainWindow(QMainWindow):
         vsplit.setSizes([275, 180, 165])
         lay.addWidget(vsplit, 1)
 
-        self.tabs.addTab(page, "Q₃₃ 与模型验证")
+        self.qtabs.addTab(page, "模型对比与验证")
 
     def _val_parse(self, ed: QLineEdit):
         try:
@@ -1697,6 +1778,8 @@ class MainWindow(QMainWindow):
             return
         self._sync_val_win_enabled()
         self.val = ValConfig(
+            min_branch_pts=self.val_pts.value(), min_r2=self.val_rmin.value(),
+            max_dq=self.val_delta.value()/100, max_gap=self.val_gap.value()/100,
             view=self.cmb_val_view.currentData(),
             liu_pol=self.cmb_val_pol.currentData(),
             liu_centered=bool(self.cmb_val_liud.currentData()),
@@ -1746,20 +1829,20 @@ class MainWindow(QMainWindow):
             kat_centered=self.val.kat_centered,
             p0_uC=p0_v, eps_r=eps_v, cvm_d33=cvm_v, pzm_d33=pzm_v,
             note=self.val.note,
-            min_branch_pts=self.opt.min_branch_pts, min_r2=self.opt.min_r2,
-            max_dq=self.opt.max_dq, max_gap=self.opt.max_gap,
+            min_branch_pts=self.val.min_branch_pts, min_r2=self.val.min_r2,
+            max_dq=self.val.max_dq, max_gap=self.val.max_gap,
         )
 
     def refresh_validation(self):
         if not hasattr(self, "tbl_val"):
             return
-        if self.tabs.currentIndex() != 3:
+        if self.tabs.currentIndex() != 3 or self.qtabs.currentIndex() != 1:
             return
         self.vfig.clear()
         self.tbl_val.clearContents()
         b = self.validation_bundle()
         if b is None:
-            self.lbl_val_meta.setText("无记录。请拖入 .dat 文件或在“内页”导入/手动新增。")
+            self.lbl_val_meta.setText("无记录。请拖入 .dat / .tfz 文件或在“内页”导入/手动新增。")
             self.txt_val.setPlainText("")
             self.vcanvas.draw_idle()
             return
@@ -1945,8 +2028,8 @@ class MainWindow(QMainWindow):
         r2_u, dr_u = self._val_r2_drift()
         rows = C.scan_liu_windows(
             rec, r2=r2_u, centered=self.val.liu_centered, drift=dr_u,
-            min_branch_pts=self.opt.min_branch_pts, min_r2=self.opt.min_r2,
-            max_dq=self.opt.max_dq, max_gap=self.opt.max_gap,
+            min_branch_pts=self.val.min_branch_pts, min_r2=self.val.min_r2,
+            max_dq=self.val.max_dq, max_gap=self.val.max_gap,
         )
         tag = "峰值居中D" if self.val.liu_centered else "原始D"
         dlg = WindowScanDialog(self, f"Liu 窗口扫描 (50–90%) · {rec.name} · {tag}", rows, self._export)
@@ -2026,19 +2109,19 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentIndex(0)
 
     def import_dialog(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "选择 .dat 文件", str(APP_DIR.parent), "aixPlorer 数据 (*.dat *.txt);;所有文件 (*)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择 .dat / .tfz 文件", str(APP_DIR.parent), "aixPlorer 数据 (*.dat *.tfz *.txt);;所有文件 (*)")
         if paths:
             self.import_files(paths)
 
     def import_files(self, paths):
         have = {r.key() for r in self.recs}
-        added = skipped = 0
+        added = skipped = flagged = 0
         first = None
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             for p in paths:
                 try:
-                    new = C.parse_dat(p)
+                    new = C.parse_tfz(p) if Path(p).suffix.lower() == ".tfz" else C.parse_dat(p)
                 except Exception as ex:
                     QMessageBox.warning(self, "解析失败", f"{p}\n{ex}")
                     continue
@@ -2051,14 +2134,21 @@ class MainWindow(QMainWindow):
                     have.add(r.key())
                     self.recs.append(r)
                     first = len(self.recs) - 1 if first is None else first
+                    flagged += int(r.status != 0)
                     added += 1
         finally:
             QApplication.restoreOverrideCursor()
-        self.save_records()
-        self.rebuild_combo(first)
+        if added:
+            self.save_records()
+        fresh = [i for i in self.visible_idx() if first is not None and i >= first]
+        hidden = added - len(fresh)
+        self.rebuild_combo(fresh[0] if fresh else None)
         self.populate_records()
         self.refresh_all()
-        self.statusBar().showMessage(f"导入 {added} 条记录，跳过重复 {skipped} 条。")
+        notice = f" 其中 {flagged} 条仪器状态非零，可勾选「隐藏状态≠0」筛选。" if flagged else ""
+        if hidden:
+            notice += f" 新记录中 {hidden} 条被筛选隐藏，可点击「显示全部记录」。"
+        self.statusBar().showMessage(f"导入 {added} 条，可见 {len(fresh)} 条，跳过重复 {skipped} 条。" + notice)
 
     def add_manual(self):
         dlg = ManualDialog(self, len(self.recs) + 1)
@@ -2091,12 +2181,6 @@ class MainWindow(QMainWindow):
             self.recs.clear()
             self.save_records()
             self.rebuild_all()
-
-    def open_q(self):
-        self.qdlg.sync_from_main()
-        self.qdlg.show()
-        self.qdlg.raise_()
-        self.qdlg.refresh()
 
     # ---------------------------------------------------------- 导出
     def _export(self, header, rows, default):
@@ -2178,7 +2262,7 @@ def main():
     w = MainWindow()
     w.show()
     for a in sys.argv[1:]:
-        if Path(a).suffix.lower() in (".dat", ".txt"):
+        if Path(a).suffix.lower() in (".dat", ".txt", ".tfz"):
             w.import_files([a])
     sys.exit(app.exec())
 
