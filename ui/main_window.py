@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Dict, Optional
+
+
+def _app_base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        p = Path(sys.executable).resolve().parent / "R2_Tool_files"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    return Path(__file__).resolve().parent.parent
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -120,7 +129,7 @@ class MainWindow(Projects,QMainWindow):
         area = self.screen().availableGeometry()
         self.resize(min(1320, area.width()-24), min(840, area.height()-64))
 
-        base_dir = Path(__file__).resolve().parent.parent
+        base_dir = _app_base_dir()
         self.data_dir = Path(data_dir) if data_dir is not None else (base_dir / "data")
         self.export_dir = Path(export_dir) if export_dir is not None else (base_dir / "exports")
 
@@ -428,7 +437,7 @@ class MainWindow(Projects,QMainWindow):
 
     def _on_export_templates_clicked(self) -> None:
         from io_layer.exporters.dat_templates import write_dat_templates
-        default_dir = Path(__file__).resolve().parent.parent / "templates"
+        default_dir = _app_base_dir() / "templates"
         folder = QFileDialog.getExistingDirectory(self, "选择导出标准 DAT 模板的文件夹", str(default_dir))
         if not folder:
             return

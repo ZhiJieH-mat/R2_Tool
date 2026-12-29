@@ -61,7 +61,9 @@ Windows 用户配置好 `.venv` 后，可直接双击 `启动铁电压电解耦�
 
 ### Windows x64 免安装版 / Standalone Windows Build
 
-在 [Releases](https://github.com/ZhiJieH-mat/R2_Tool/releases) 中可下载已打包版本。在 Windows x64 上自行构建时，在虚拟环境中执行 `python -m pip install pyinstaller` 后运行 `build_windows.bat`，生成文件位于 `dist/`。
+- **直接下载运行**：在 [Releases (v2.0.0)](https://github.com/ZhiJieH-mat/R2_Tool/releases/tag/v2.0.0) 中下载 `R2_Tool.exe` 至任意可写文件夹后双击即可运行，无需安装 Python。
+- **数据与配置目录**：免安装版运行时的设置与导出默认保存在 `EXE` 同级的 `R2_Tool_files/`（`data/`、`exports/`、`templates/`）中；升级或迁移前请先关闭程序并备份 `R2_Tool_files` 文件夹。
+- **自行打包构建**：在 Windows x64 虚拟环境中执行 `python -m pip install pyinstaller` 后运行 `build_windows.bat`，生成文件位于 `dist/R2_Tool.exe`。
 
 ---
 
