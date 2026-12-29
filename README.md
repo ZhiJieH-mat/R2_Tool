@@ -3,6 +3,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![GUI](https://img.shields.io/badge/GUI-PySide6%20(Qt6)-41CD52)](https://doc.qt.io/qtforpython-6/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[♥ 支持作者 / Support HSIAO](.github/sponsor.md)
 
 面向铁电/压电聚合物薄膜（如 β-PVDF 及其共聚物）的桌面端科研分析工作台。内部强制采用严格 SI 单位制，提供 **PZM 电滞与应变诊断（含三回线自动分拆与 $R_2$ 动态漏电扣除前后对比）**、**Liu 高场可逆区 / Katsouras 全圈 / 400 点同步谐波 / 多圈共享电致伸缩分析**、**PM 脉冲极化（`-YDPU--` / `XUNDP`）与翻转动力学（非线性 KAI / Wang 线性化 / NLS 洛伦兹 / Merz 激活场）**、**LM 直流导电机制与 CVM 介电偏置分析**，以及 **跨模块 $d_{33}$ 联合验证、Origin 三表导出与 600 dpi SCI 期刊出图**。
 
@@ -109,6 +110,21 @@ python tests/test_upgrade.py examples/Sample88
 我是 2025 级研究生，预计于 2028 年毕业。我在 GPT 和 Gemini 的帮助下完成了这个项目。
 
 如果你对项目有任何建议，欢迎发邮件至 [2512671668@qq.com](mailto:2512671668@qq.com)。在我毕业前，只要相关 AI 服务的订阅仍然有效，我就会根据大家的建议持续改进这个项目。
+
+## 支持项目 / Support R2 Tool
+
+如果 R2 Tool 帮到了你的研究，欢迎给项目点亮 Star、引用软件，或通过微信支持后续维护。**赞赏自愿，金额自定，所有功能免费。**
+
+If R2 Tool helps your research, consider starring or citing it. Optional WeChat contributions of any amount help maintain the software. All features remain free.
+
+<details>
+<summary>查看 HSIAO 微信赞赏码 / Show WeChat appreciation code</summary>
+
+<img src=".github/assets/wechat-support.jpg" alt="HSIAO 微信赞赏码 / WeChat appreciation code" width="320">
+
+[打开赞赏页 / Open support page](.github/sponsor.md)
+
+</details>
 
 ## 作者与许可协议 / Author & License
 
