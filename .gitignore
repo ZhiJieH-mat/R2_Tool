@@ -12,27 +12,21 @@ exports/
 *.bak
 *.log
 *.tmp
+*.zip
 
 # Build / packaging artifacts
 build/
 dist/
 *.spec
 
-# Large manuals / binary documents (publish via GitHub Releases instead)
-*.docx
-*.pdf
+# Ignore stray root binary documents; track official manuals under docs/
+/*.docx
+/*.pdf
+!docs/*.docx
+!docs/*.pdf
 
 # OS / IDE metadata
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
-
-# Windows portable builds and runtime data
-*.exe
-R2_Tool_files/
-
-# Instrument files and local source backups
-*.[tT][fF][zZ]
-*.[dD][aA][tT]
-backup-*/

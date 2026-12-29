@@ -18,9 +18,12 @@ from pathlib import Path
 
 import numpy as np
 
+import r2units as U
+from r2units import HarmonicSummary
+
 PRESET_R2 = [np.inf, 100, 30, 15, 10, 5, 3, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.0201]
-EPS0 = 8.8541878128e-12      # 真空介电常数 (F/m)
-D_STAR_UC = 1.0              # Katsouras 耦合尺度 D* = 1 μC/cm² = 0.01 C/m²
+EPS0 = U.EPS0_F_M            # 真空介电常数 (F/m)
+D_STAR_UC = U.D_STAR_UC_CM2  # Katsouras 耦合尺度 D* = 1 μC/cm² = 0.01 C/m²
 DOMAIN_NAME = "电位移 D 域"
 DOMAIN_FORMULA = "S = Q_D·D²，d_ES = 2·Q_D·ε₀·εr·D₀"
 GRADE_LABELS = {
@@ -135,6 +138,30 @@ class Record:
     def is_zero_amp(self) -> bool:
         return abs(self.amp_v) < 1e-9
 
+    @property
+    def is_spliced_p1(self) -> bool:
+        return self.channel == "P1"
+
+    @property
+    def has_current(self) -> bool:
+        return self.i is not None and len(self.i) == self.n and bool(np.all(np.isfinite(self.i)))
+
+    @property
+    def is_near_irange(self) -> bool:
+        return bool(self.has_current and np.isfinite(self.i_range) and float(np.max(np.abs(self.i))) >= 0.98 * self.i_range)
+
+    @property
+    def e_mvm(self) -> np.ndarray:
+        return U.v_to_e_mvm(self.v, self.thickness_um) if self.thickness_um else np.full(self.n, np.nan)
+
+    @property
+    def s_raw(self) -> np.ndarray:
+        return U.u_nm_to_strain(self.d, self.thickness_um) if self.thickness_um else np.full(self.n, np.nan)
+
+    @property
+    def s_pct(self) -> np.ndarray:
+        return U.strain_to_pct(self.s_raw)
+
     def key(self):
         return (self.name, self.timestamp, Path(self.source).name)
 
@@ -181,87 +208,49 @@ def _irange(s: str) -> float:
 
 def parse_tfz(path) -> list[Record]:
     """Read aixPlorer AIX-TFA PZM single-loop tables with named, unit-checked channels."""
-    import struct
     path = Path(path)
-    raw = path.read_bytes()
-    magic = b"AIX-TFA\0"
-    pos = 0
-
-    def take(n):
-        nonlocal pos
-        if n < 0 or pos + n > len(raw):
-            raise ValueError(f"TFZ 文件截断，位置 {pos}")
-        start = pos
-        pos += n
-        return raw[start:pos]
-
-    def expect(tag):
-        if take(len(tag)) != tag:
-            raise ValueError(f"不支持的 TFZ 结构或文件损坏，位置 {pos-len(tag)}")
-
-    def number():
-        return struct.unpack("<I", take(4))[0]
-
-    def string(tag):
-        expect(tag)
-        value = take(number())
-        if not value.endswith(b"\0"):
-            raise ValueError("TFZ 文本字段损坏")
-        return value[:-1].decode("gb18030", errors="replace")
-
-    expect(magic)
-    if number() != 1:
-        raise ValueError("仅支持 aixPlorer AIX-TFA 测量文件")
-    lines, count = number(), number()
-    if string(b"T") != "Piezo" or not 0 < count <= 10000:
-        raise ValueError("仅支持 Piezo 测量表")
-    for _ in range(lines):
-        string(b"L")
-    out = []
-    for idx in range(count):
-        expect(b"D" + magic)
-        fields, rows, cols, kind = number(), number(), number(), number()
-        if kind != 2 or cols != 13 or rows < 3:
-            raise ValueError(f"第 {idx+1} 表不是支持的 13 列 PZM 格式")
-        h = {}
-        for _ in range(fields):
-            key, _, val = string(b"C").partition(": ")
-            h[key] = val.strip()
-        if h.get("(#)Module") != "PZM" or h.get("SingleLoop") != "YES":
-            raise ValueError(f"第 {idx+1} 表不是 PZM 单回线，请导出 DAT")
-        expect(b"A")
-        arr = np.frombuffer(take(rows*cols*8), dtype="<f8").reshape(rows,cols)
-        for _ in range(rows):
-            expect(b"R")
-            take(number())
-        names = [string(b"N") for _ in range(cols)]
-        units = [string(b"U") for _ in range(cols)]
-        expect(b"B")
-        take(16*cols)  # per-column trailer
-        required = {"Time":"s","V+":"V","V-":"V","P1":"uC/cm2","D1":"nm","I1":"A"}
-        if len(set(names)) != cols or not required.items() <= dict(zip(names,units)).items():
+    _, tables = U.read_aix_tables(path, allowed_types=("Piezo",))
+    out: list[Record] = []
+    required = {"Time": "s", "V+": "V", "V-": "V", "P1": "uC/cm2", "D1": "nm", "I1": "A"}
+    for tbl in tables:
+        h = tbl.headers
+        if tbl.data.shape[1] != 13 or tbl.module != "PZM" or h.get("SingleLoop") != "YES":
+            raise ValueError(f"第 {tbl.index} 表不是支持的 13 列 PZM 单回线，请导出 DAT")
+        sample_name = h.get("SampleName", f"table{tbl.index}")
+        names, units = tbl.col_names, tbl.col_units
+        if len(set(names)) != len(names) or not required.items() <= dict(zip(names, units)).items():
             raise ValueError("TFZ 列名或单位不匹配")
-        a = dict(zip(names,arr.T))
+        a = dict(zip(names, tbl.data.T))
         if not all(np.isfinite(a[k]).all() for k in required) or np.any(np.diff(a["Time"]) <= 0):
-            raise ValueError(f"第 {idx+1} 表存在无效波形或非递增时间")
-        dims = [float(h[k]) for k in ("Thickness [nm]","Area [mm2]","Hysteresis Frequency [Hz]","Hysteresis Amplitude [V]")]
+            raise ValueError(f"第 {tbl.index} 表存在无效波形或非递增时间")
+        dims = [float(h[k]) for k in ("Thickness [nm]", "Area [mm2]", "Hysteresis Frequency [Hz]", "Hysteresis Amplitude [V]")]
         if not np.isfinite(dims).all() or min(dims[:3]) <= 0:
             raise ValueError("TFZ 厚度、面积或频率无效")
-        out.append(Record(name=h["SampleName"], thickness_um=dims[0]/1000,
-            area_mm2=dims[1], freq_hz=dims[2], amp_v=dims[3], t=a["Time"],
-            v=a["V+"], p=a["P1"], d=a["D1"], i=a["I1"],
-            status=int(h["Measurement Status"]), timestamp=h.get("Timestamp",""),
-            source=str(path), i_range=_irange(h.get("Current Range","")),
-            note=f"TFZ 单圈(V+) #{idx+1} "+h.get("Error","")))
-    if pos != len(raw):
-        raise ValueError("TFZ 存在未识别的尾部数据")
+        out.append(Record(
+            name=sample_name,
+            thickness_um=U.nm_to_um(dims[0]),
+            area_mm2=dims[1],
+            freq_hz=dims[2],
+            amp_v=dims[3],
+            t=a["Time"],
+            v=a["V+"],
+            p=a["P1"],
+            d=a["D1"],
+            i=a["I1"],
+            status=int(h["Measurement Status"]),
+            timestamp=h.get("Timestamp", ""),
+            source=str(path),
+            i_range=_irange(h.get("Current Range", "")),
+            note=f"TFZ 单圈(V+) #{tbl.index} " + h.get("Error", ""),
+        ))
     return out
 
 
 def parse_dat(path) -> list[Record]:
     """解析 aixPlorer 导出的 .dat，返回所有含 Time/V+/P1 列的表。"""
     path = Path(path)
-    lines = path.read_text(encoding="latin1").splitlines()
+    from io_layer.parsers.aix_dat import safe_lines
+    lines = list(safe_lines(path))
     out: list[Record] = []
     hdr: dict[str, str] = {}
     k = 0
@@ -278,12 +267,12 @@ def parse_dat(path) -> list[Record]:
                 j += 1
             k = j
             if rows and "V+ [V]" in cols and "P1 [uC/cm2]" in cols:
+                base_name = hdr.get("SampleName", f"table{len(out) + 1}")
                 a = np.array(rows).T
                 col = {c: a[n] for n, c in enumerate(cols)}
                 vp = col["V+ [V]"]
                 vm = col.get("V- [V]", np.zeros_like(vp))
-                base_name = hdr.get("SampleName", f"table{len(out) + 1}")
-                h_um = _num(hdr.get("Thickness [nm]", "nan")) / 1000.0
+                h_um = U.nm_to_um(_num(hdr.get("Thickness [nm]", "nan")))
                 area = _num(hdr.get("Area [mm2]", "nan"))
                 freq = _num(hdr.get("Hysteresis Frequency [Hz]", "nan"))
                 amp = _num(hdr.get("Hysteresis Amplitude [V]", "0"), 0.0)
@@ -324,8 +313,127 @@ def parse_dat(path) -> list[Record]:
     return out
 
 
-def parse_pasted(text: str, layout: str):
-    """layout: 'V,P' | 'V,P,D' | 't,V,P' | 't,V,P,D'。返回 t(可为None), v, p, d。"""
+def parse_pzm_csv(
+    path,
+    thickness_um: float | None = None,
+    area_mm2: float | None = None,
+    freq_hz: float | None = None,
+    name: str | None = None,
+) -> list[Record]:
+    """解析单圈 PZM CSV（如 Sample88-High.csv、synthetic_pe_loop.csv），自动识别单位并转规范内部单位。"""
+    p = Path(path)
+    rec_name = name or p.stem
+    raw_lines = p.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    meta: dict[str, float] = {}
+    data_lines: list[str] = []
+    for ln in raw_lines:
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            for k_m, v_m in re.findall(r"([A-Za-z0-9_]+)\s*=\s*([-+]?\d+\.?\d*(?:[eE][-+]?\d+)?)", s):
+                meta[k_m.lower()] = float(v_m)
+            continue
+        data_lines.append(ln)
+    if len(data_lines) < 5:
+        raise ValueError("CSV 有效数据行不足")
+    reader = csv.DictReader(data_lines)
+    if not reader.fieldnames:
+        raise ValueError("CSV 缺少表头")
+    cols_map = {c.strip().lower(): c for c in reader.fieldnames if c}
+
+    def pick_col(candidates):
+        for cand in candidates:
+            if cand in cols_map:
+                return cols_map[cand], cand
+        return None, None
+
+    t_col, t_key = pick_col(("t_s", "time_s", "time [s]", "t_ms", "time_ms", "t_us", "time_us", "time"))
+    v_col, _ = pick_col(("v", "v_v", "v+ [v]", "voltage", "v_pos"))
+    e_col, _ = pick_col(("e_mvm", "e [mv/m]", "e"))
+    p_col, _ = pick_col(("p1_uccm2", "p1_uc_cm2", "p_uc_cm2", "d_uccm2", "d_uc_cm2", "p1_raw_uccm2", "p1 [uc/cm2]", "p", "d"))
+    u_col, u_key = pick_col(("u_nm", "d_nm", "d1_raw_nm", "d1 [nm]", "u_meas_nm", "s_percent", "s_raw"))
+    i_col, i_key = pick_col(("i_a", "i1 [a]", "i_ma", "i_ua", "i"))
+
+    if not p_col or (not v_col and not e_col):
+        raise ValueError("CSV 缺少必需列（需包含 V/E_MVm 及 P1/P/D 列）")
+
+    rows = list(reader)
+    if len(rows) < 8:
+        raise ValueError("CSV 有效采样点不足 (<8)")
+
+    def col_arr(cname):
+        return np.array([float(r[cname]) for r in rows], dtype=float)
+
+    h_um = float(thickness_um) if thickness_um is not None else meta.get("thickness_um", 8.0)
+    a_mm2 = float(area_mm2) if area_mm2 is not None else meta.get("area_mm2", 7.069)
+
+    p_arr = col_arr(p_col)
+    v_arr = col_arr(v_col) if v_col else col_arr(e_col) * h_um
+    if u_col:
+        u_raw = col_arr(u_col)
+        if u_key == "s_percent":
+            d_arr = U.strain_to_u_nm(U.pct_to_strain(u_raw), h_um)
+        elif u_key == "s_raw":
+            d_arr = U.strain_to_u_nm(u_raw, h_um)
+        else:
+            d_arr = u_raw
+    else:
+        d_arr = np.full(len(v_arr), np.nan)
+
+    if i_col:
+        i_raw = col_arr(i_col)
+        if i_key == "i_ma":
+            i_arr = U.mA_to_A(i_raw)
+        elif i_key == "i_ua":
+            i_arr = U.uA_to_A(i_raw)
+        else:
+            i_arr = i_raw
+    else:
+        i_arr = None
+
+    if t_col:
+        t_raw = col_arr(t_col)
+        if t_key in ("t_ms", "time_ms"):
+            t_arr = U.ms_to_s(t_raw)
+        elif t_key in ("t_us", "time_us"):
+            t_arr = U.us_to_s(t_raw)
+        else:
+            t_arr = t_raw
+    else:
+        f_tmp = float(freq_hz) if freq_hz is not None else meta.get("freq_hz", 100.0)
+        t_arr = np.arange(len(v_arr), dtype=float) / (f_tmp * (len(v_arr) - 1))
+
+    if freq_hz is not None:
+        f_hz = float(freq_hz)
+    elif "freq_hz" in meta:
+        f_hz = float(meta["freq_hz"])
+    elif t_arr[-1] > t_arr[0]:
+        f_hz = round(1.0 / float(t_arr[-1] - t_arr[0]), 6)
+    else:
+        f_hz = 100.0
+
+    amp_v = float(np.max(np.abs(v_arr)))
+    return [Record(
+        name=rec_name,
+        thickness_um=h_um,
+        area_mm2=a_mm2,
+        freq_hz=f_hz,
+        amp_v=amp_v,
+        t=t_arr,
+        v=v_arr,
+        p=p_arr,
+        d=d_arr,
+        i=i_arr,
+        status=0,
+        source=str(p),
+        channel="single",
+        note=f"CSV 导入 ({'含电流' if i_arr is not None else '无电流'})",
+    )]
+
+
+def parse_pasted(text: str, layout: str, t_unit: str = "s", i_unit: str = "uA", return_i: bool = False):
+    """layout: 'V,P' | 'V,P,D' | 't,V,P' | 't,V,P,D' | 't,V,I,P,D' | 'V,I,P,D'。"""
     rows = []
     for ln in text.strip().splitlines():
         ln = ln.strip()
@@ -343,7 +451,22 @@ def parse_pasted(text: str, layout: str):
     if a.shape[0] < len(names):
         raise ValueError(f"数据只有 {a.shape[0]} 列，布局 {layout} 需要 {len(names)} 列")
     c = {n: a[i] for i, n in enumerate(names)}
-    return c.get("t"), c["V"], c["P"], c.get("D", np.full(a.shape[1], np.nan))
+    t_arr = c.get("t")
+    if t_arr is not None:
+        if t_unit == "ms":
+            t_arr = U.ms_to_s(t_arr)
+        elif t_unit == "us":
+            t_arr = U.us_to_s(t_arr)
+    i_arr = c.get("I")
+    if i_arr is not None:
+        if i_unit == "uA":
+            i_arr = U.uA_to_A(i_arr)
+        elif i_unit == "mA":
+            i_arr = U.mA_to_A(i_arr)
+    d_arr = c.get("D", np.full(a.shape[1], np.nan))
+    if return_i:
+        return t_arr, c["V"], c["P"], d_arr, i_arr
+    return t_arr, c["V"], c["P"], d_arr
 
 
 # ---------------------------------------------------------------- 计算
@@ -384,10 +507,9 @@ def reference(p, leak, mode, p0: float = 0.0, e=None, init_zero: bool = False):
 
 
 def leak_term(rec: Record, r2: float) -> np.ndarray:
-    if not np.isfinite(r2):
+    if rec.is_spliced_p1 or not np.isfinite(r2):
         return np.zeros(rec.n)
-    A = rec.area_mm2 * 1e-6
-    return _integ(rec.v, rec.t) * 100.0 / A * 1e-9 / r2      # μC/cm²
+    return U.integ_v_to_leak_uC_cm2(_integ(rec.v, rec.t), rec.area_mm2, r2)
 
 
 def compute_z(rec: Record, r2: float, mode: str = "bipolar", p0: float = 0.0, init_zero: bool = False) -> np.ndarray:
@@ -601,33 +723,38 @@ def compute(rec: Record, r2: float, opt: Options | None = None) -> Result:
         return res
     rng = np.ptp(z)
     res.closure = abs(z[-1] - z[0]) / rng if rng > 0 else np.nan
-    ipk, itr = int(np.argmax(e)), int(np.argmin(e))
-    if ipk < itr:                       # 先正后负：降支 [ipk,itr]；升支先末段再首段
-        desc = [(ipk, itr)]
-        asc = [(itr, n - 1), (0, ipk)]
-    else:                               # 先负后正
-        asc = [(itr, ipk)]
-        desc = [(ipk, n - 1), (0, itr)]
     notes: list[str] = []
-    a_ = _pick(e, z, desc, notes, "降支零场")
-    b_ = _pick(e, z, asc, notes, "升支零场")
-    step_end = max(1.0, abs(e[-1] - e[-2]))
-    if np.isnan(b_) and abs(e[-1]) < step_end and e[-1] != e[-2] and e[-1] > e[-2]:
-        b_ = z[-1] - e[-1] * (z[-1] - z[-2]) / (e[-1] - e[-2])
-        if "升支零场无交点" in notes:
-            notes.remove("升支零场无交点")
-    if np.isnan(a_) and abs(e[-1]) < step_end and e[-1] != e[-2] and e[-1] < e[-2]:
-        a_ = z[-1] - e[-1] * (z[-1] - z[-2]) / (e[-1] - e[-2])
-        if "降支零场无交点" in notes:
-            notes.remove("降支零场无交点")
-    c_ = _pick(z, e, desc, notes, "降支极化过零")
-    d_ = _pick(z, e, asc, notes, "升支极化过零")
-    res.cross_notes = tuple(notes)
-    res.pr_down, res.pr_up = a_, b_
-    res.pr, res.p_offset = (a_ - b_) / 2, (a_ + b_) / 2
-    res.ec_down, res.ec_up = c_, d_
-    res.ec, res.e_bias = (d_ - c_) / 2, (c_ + d_) / 2
-    res.area = float(np.sum((e[1:] + e[:-1]) * np.diff(z) / 2)) * 10.0      # kJ/m³
+    if rec.is_spliced_p1:
+        notes.append("P1拼接通道已停用自动漏电扣除及Pr/Ec/面积（请查看P2/P3独立脉冲）")
+        res.cross_notes = tuple(notes)
+    else:
+        ipk, itr = int(np.argmax(e)), int(np.argmin(e))
+        if ipk < itr:                       # 先正后负：降支 [ipk,itr]；升支先末段再首段
+            desc = [(ipk, itr)]
+            asc = [(itr, n - 1), (0, ipk)]
+        else:                               # 先负后正
+            asc = [(itr, ipk)]
+            desc = [(ipk, n - 1), (0, itr)]
+        a_ = _pick(e, z, desc, notes, "降支零场")
+        b_ = _pick(e, z, asc, notes, "升支零场")
+        step_end = max(1.0, abs(e[-1] - e[-2]))
+        if np.isnan(b_) and abs(e[-1]) < step_end and e[-1] != e[-2] and e[-1] > e[-2]:
+            b_ = z[-1] - e[-1] * (z[-1] - z[-2]) / (e[-1] - e[-2])
+            if "升支零场无交点" in notes:
+                notes.remove("升支零场无交点")
+        if np.isnan(a_) and abs(e[-1]) < step_end and e[-1] != e[-2] and e[-1] < e[-2]:
+            a_ = z[-1] - e[-1] * (z[-1] - z[-2]) / (e[-1] - e[-2])
+            if "降支零场无交点" in notes:
+                notes.remove("降支零场无交点")
+        c_ = _pick(z, e, desc, notes, "降支极化过零")
+        d_ = _pick(z, e, asc, notes, "升支极化过零")
+        res.cross_notes = tuple(notes)
+        res.pr_down, res.pr_up = a_, b_
+        res.pr, res.p_offset = (a_ - b_) / 2, (a_ + b_) / 2
+        res.ec_down, res.ec_up = c_, d_
+        res.ec, res.e_bias = (d_ - c_) / 2, (c_ + d_) / 2
+        res.area = U.loop_area_kJ_m3(e, z)
+    ipk, itr = int(np.argmax(e)), int(np.argmin(e))
     if np.all(np.isfinite(u)) and np.ptp(u) > 0:
         hn = h * 1000.0
         S = u / hn
@@ -1084,10 +1211,11 @@ def fit_katsouras(
     centered: bool = False,
     drift: str = "raw",
     d_star_uC: float = D_STAR_UC,
+    excluded_indices=(),
 ) -> KatsourasResult:
     """Katsouras 全圈联合拟合与同点同截距纯电致伸缩全圈基准拟合。
 
-    使用实测 D 完整时序一次最小二乘回归（含常数截距），保留全部有效点及翻转区。
+    使用实测 D 完整时序一次最小二乘回归（含常数截距），在完整时序预处理后排除手动标记点。
     耦合项：E·p̂ = |E|·tanh(D / D*)，D* = 1 μC/cm² = 0.01 C/m²。
     E 以 MV/m 输入，耦合列乘 1e-6 后回归系数直接为 d_c (pm/V)。
     """
@@ -1097,6 +1225,8 @@ def fit_katsouras(
     hn = rec.thickness_um * 1000.0
 
     valid = np.isfinite(d_uC) & np.isfinite(s_hf) & np.isfinite(e_mvm)
+    for idx in excluded_indices:
+        if 0<=idx<len(valid):valid[idx]=False
     n_valid = int(np.sum(valid))
     res = KatsourasResult(
         centered=centered, r2=r2, drift=drift, offset_c=c_used, peak_center_c=c_peak,
@@ -1163,6 +1293,80 @@ def fit_katsouras(
         msg = f"Katsouras 联合回归秩亏或病态（rank={rank_k}, cond={cond_k:.2g}），d_c 留空"
         res.note = (res.note + "；" + msg) if res.note else msg
     return res
+
+
+def compute_harmonics(rec: Record) -> U.HarmonicSummary | None:
+    """低场四步分解与前 400 点同步谐波提取。"""
+    if rec.n < 16 or not rec.thickness_um or not np.all(np.isfinite(rec.d)) or not np.all(np.isfinite(rec.v)):
+        return None
+    t, v, u = rec.t, rec.v, rec.d
+    v_peak = rec.amp_v if (np.isfinite(rec.amp_v) and rec.amp_v > 0) else float(np.max(np.abs(v)))
+    if v_peak <= 0 or np.ptp(u) == 0:
+        return None
+    x = v / v_peak
+    X = np.c_[np.ones(rec.n), t, x, x * x]
+    try:
+        c, k_rate, A_lin, _ = np.linalg.lstsq(X, u, rcond=None)[0]
+    except np.linalg.LinAlgError:
+        return None
+    u_corr = u - c - k_rate * t
+    d33_reg = 1000.0 * float(A_lin) / v_peak
+    drift_cycle = float(k_rate * (t[-1] - t[0]))
+
+    # 升降场支分解（按 dE/dt 符号）
+    e = U.v_to_e_mvm(v, rec.thickness_um)
+    de = np.gradient(e, t)
+    up_mask = de > 0
+    dn_mask = de < 0
+    h_rms = np.nan
+    h_rel = np.nan
+    if np.sum(up_mask) >= 5 and np.sum(dn_mask) >= 5:
+        e_up, u_up = e[up_mask], u_corr[up_mask]
+        e_dn, u_dn = e[dn_mask], u_corr[dn_mask]
+        ou = np.argsort(e_up)
+        od = np.argsort(e_dn)
+        lo = max(float(e_up[ou[0]]), float(e_dn[od[0]]))
+        hi = min(float(e_up[ou[-1]]), float(e_dn[od[-1]]))
+        if hi > lo:
+            grid = np.linspace(lo, hi, 101)
+            m_up = np.interp(grid, e_up[ou], u_up[ou])
+            m_dn = np.interp(grid, e_dn[od], u_dn[od])
+            h_half = 0.5 * (m_up - m_dn)
+            h_rms = float(np.sqrt(np.mean(h_half ** 2)))
+            span = float(np.ptp(u_corr))
+            h_rel = (200.0 * h_rms / span) if span > 0 else np.nan
+
+    # 前 N=400 点（剔除 401 重复端点）同步谐波 DFT 投影
+    n_dft = rec.n - 1 if (rec.n == 401 or (rec.n > 16 and abs(v[-1] - v[0]) < 0.05 * v_peak)) else rec.n
+    j = np.arange(n_dft, dtype=float)
+    exp1 = np.exp(-1j * 2.0 * np.pi * j / n_dft)
+    exp2 = np.exp(-1j * 4.0 * np.pi * j / n_dft)
+    u_seg = u_corr[:n_dft]
+    v_seg = v[:n_dft]
+    e_seg = e[:n_dft]
+    U1 = (2.0 / n_dft) * np.sum(u_seg * exp1)
+    U2 = (2.0 / n_dft) * np.sum(u_seg * exp2)
+    V1 = (2.0 / n_dft) * np.sum(v_seg * exp1)
+    E2_2w = (2.0 / n_dft) * np.sum((e_seg * e_seg) * exp2)
+
+    d33_star = (1000.0 * U1 / V1) if abs(V1) > 1e-12 else (np.nan + 0j)
+    # 应变 S = u_nm / (h_um * 1000)，E_MVm^2 = 1e12 (V/m)^2 -> M [m²/V²] = (U2 / (h_um * 1000)) / (E2_2w * 1e12)
+    m_2w = float(np.real(U2 / E2_2w) / (U.um_to_nm(rec.thickness_um) * 1e12)) if abs(E2_2w) > 1e-12 else np.nan
+    return U.HarmonicSummary(
+        n_pts=int(n_dft),
+        drift_rate_nm_s=float(k_rate),
+        drift_cycle_nm=drift_cycle,
+        d33_reg_pmV=d33_reg,
+        d33_1w_real_pmV=float(np.real(d33_star)),
+        d33_1w_imag_pmV=float(np.imag(d33_star)),
+        d33_1w_mag_pmV=float(abs(d33_star)),
+        phase_1w_deg=float(np.degrees(np.angle(d33_star))) if np.isfinite(d33_star) else np.nan,
+        u1_nm=float(abs(U1)),
+        u2_nm=float(abs(U2)),
+        m_2w_m2_V2=m_2w,
+        h_rms_nm=h_rms,
+        h_rel_pct=h_rel,
+    )
 
 
 def d33_electrostrictive(q: float | None, p0_uC: float | None, eps_r: float | None) -> float:
@@ -1265,6 +1469,7 @@ def evaluate_validation(
     liu_custom: bool = False,
     liu_plo: float = 0.0,
     liu_phi: float = 0.0,
+    excluded_indices=(),
 ) -> ValidationBundle:
     """统一执行 Liu（原始 D 与峰值居中 D）+ Katsouras（全圈纯模型 Q_A 与联合模型 Q_K + d_c）及 d33 预测对照。
 
@@ -1280,7 +1485,7 @@ def evaluate_validation(
         centered=True, drift=drift,
         min_branch_pts=min_branch_pts, min_r2=min_r2, max_dq=max_dq, max_gap=max_gap,
     )
-    kat = fit_katsouras(rec, r2=r2, centered=kat_centered, drift=drift)
+    kat = fit_katsouras(rec, r2=r2, centered=kat_centered, drift=drift, excluded_indices=excluded_indices)
 
     pol_cn = "正侧(+D)" if liu_polarity == "pos" else "负侧(-D)"
     win_lbl = liu_raw.window_label()
@@ -1429,7 +1634,7 @@ def write_validation_xlsx(path, b: ValidationBundle):
     s_raw_arr = (d1_raw_arr / hn) if hn > 0 else np.full(n, np.nan)
     d_raw_tags = _branch_tags(b.liu_raw, n)
     d_cen_tags = _branch_tags(b.liu_cen, n)
-    kat_valid = np.isfinite(k.d_uC) & np.isfinite(k.s_hf) & np.isfinite(k.e_mvm)
+    kat_valid = np.isfinite(k.s_pred_k) if k.ok_k else np.zeros(n,dtype=bool)
 
     # ---- Sheet 2: 原始与处理后逐点数据
     ws2 = wb.create_sheet("原始与处理后逐点数据")
